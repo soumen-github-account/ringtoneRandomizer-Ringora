@@ -709,26 +709,22 @@ fun RingoraApp() {
                     title = { Text("Unassign Contact?") },
                     text = {
                         Text(
-                            "Unassign ${playlist.name}? The playlist and its songs will remain saved. " +
-                                    "Ringora will clear this contact's custom ringtone so your phone's default ringtone plays."
+                            "Unassign ${playlist.name}? Its saved playlist will be removed from Ringora. " +
+                                    "Your imported songs will remain in the Music Library, and this contact's default phone ringtone will be restored."
                         )
                     },
                     confirmButton = {
                         TextButton(
                             onClick = {
-                                val index = playlists.indexOfFirst {
-                                    it.contactId == playlist.contactId
-                                }
                                 val contactIdToClear = playlist.contactId
                                 val cleared = !contactIdToClear.isNullOrBlank() &&
                                         clearContactCustomRingtone(context, contactIdToClear)
-                                if (cleared && index >= 0) {
-                                    playlists[index] = playlists[index].copy(
-                                        contactId = null,
-                                        phoneNumber = null,
-                                        customRingtoneUri = null,
-                                        customRingtoneTitle = null
-                                    )
+                                if (cleared) {
+                                    // Remove this contact's playlist from Saved Playlists.
+                                    // Do not touch imported tracks in the Music Library.
+                                    playlists.removeAll {
+                                        it.contactId == contactIdToClear
+                                    }
                                     savePlaylists(context, playlists)
                                     showUnassignConfirm = false
                                     selectedPlaylist = null
@@ -2014,3 +2010,4 @@ private fun copyTrackAndSetContactRingtone(
         )
     }
 }
+
