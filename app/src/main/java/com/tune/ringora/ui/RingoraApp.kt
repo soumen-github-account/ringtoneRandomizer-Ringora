@@ -37,7 +37,25 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.layout.ContentScale
+import kotlinx.coroutines.delay
+import com.tune.ringora.R
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
 
 private enum class Tab(
     val title: String,
@@ -45,7 +63,8 @@ private enum class Tab(
 ) {
     HOME("Home", "⌂"),
     CONTACTS("Contacts", "♙"),
-    LIBRARY("Library", "♫"),
+    PLAYLISTS("Playlists", "♫"),
+    LIBRARY("Library", "♪"),
     SETTINGS("Settings", "⚙")
 }
 
@@ -85,13 +104,6 @@ fun RingoraApp() {
         mutableStateOf(Tab.HOME)
     }
 
-//    val playlists = remember {
-//        mutableStateListOf(
-//            Playlist("Mom ❤️", 4, "F1 Song"),
-//            Playlist("Dad", 3, "Song A"),
-//            Playlist("Friends", 5, "Song B")
-//        )
-//    }
     val context = LocalContext.current
     val roleManager = context.getSystemService(RoleManager::class.java)
     var screeningRoleHeld by remember {
@@ -141,18 +153,10 @@ fun RingoraApp() {
             val saved = loadPlaylists(context)
             val normalized = deduplicateContactPlaylists(saved)
 
-            if (normalized.isNotEmpty()) {
-                addAll(normalized)
-                if (normalized.size != saved.size) savePlaylists(context, normalized)
-            } else {
-                addAll(
-                    listOf(
-                        Playlist("Mom ❤️"),
-                        Playlist("Dad"),
-                        Playlist("Friends")
-                    )
-                )
-            }
+            // Start with an empty list when the user has not created any playlists.
+            // Do not insert sample contacts or demo playlists.
+            addAll(normalized)
+            if (normalized.size != saved.size) savePlaylists(context, normalized)
         }
     }
 
@@ -294,10 +298,11 @@ fun RingoraApp() {
                 when (selectedTab) {
 
                     Tab.HOME -> HomeScreen(
-                        playlists = playlists,
-                        onAdd = { showAddDialog = true },
                         onOpenContacts = {
                             selectedTab = Tab.CONTACTS
+                        },
+                        onOpenLibrary = {
+                            selectedTab = Tab.LIBRARY
                         }
                     )
 
@@ -313,8 +318,6 @@ fun RingoraApp() {
                                 contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
                             }
                         },
-                        onAdd = { showAddDialog = true },
-                        onPlaylistClick = { selectedPlaylist = it },
                         onContactClick = { contact ->
                             // Enforce one playlist per real phone contact. If older saved
                             // data already contains duplicates, merge them before opening.
@@ -340,6 +343,12 @@ fun RingoraApp() {
                                 selectedPlaylist = linkedPlaylist
                             }
                         }
+                    )
+
+                    Tab.PLAYLISTS -> SavedPlaylistsScreen(
+                        playlists = playlists,
+                        onAdd = { showAddDialog = true },
+                        onPlaylistClick = { selectedPlaylist = it }
                     )
 
                     Tab.LIBRARY -> LibraryScreen(
@@ -748,168 +757,506 @@ fun RingoraApp() {
     }
 }
 
+// Splash Screen
+@Composable
+fun RingoraEntry() {
+    var showSplash by remember { mutableStateOf(true) }
+
+    LaunchedEffect(Unit) {
+        delay(2200)
+        showSplash = false
+    }
+
+    if (showSplash) {
+        RingoraSplashScreen()
+    } else {
+        RingoraApp()
+    }
+}
+
+@Composable
+fun RingoraSplashScreen() {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF080A16)),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.ringora_logo),
+                contentDescription = "Ringora Logo",
+                modifier = Modifier.size(210.dp),
+                contentScale = ContentScale.Fit
+            )
+
+            Spacer(modifier = Modifier.height(22.dp))
+
+            Text(
+                text = "Every Call Has a Soundtrack.",
+                color = Color(0xFFE3E2F5),
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium
+            )
+
+            Spacer(modifier = Modifier.height(45.dp))
+
+            // Animated loading indicator
+            CircularProgressIndicator(
+                modifier = Modifier.size(25.dp),
+                color = Color(0xFF9B7BFF),
+                strokeWidth = 2.5.dp
+            )
+
+            Spacer(modifier = Modifier.height(55.dp))
+
+            Text(
+                text = "DESIGNED & DEVELOPED BY",
+                color = Color(0xFF777A91),
+                fontSize = 9.sp,
+                letterSpacing = 2.sp
+            )
+
+            Spacer(modifier = Modifier.height(5.dp))
+
+            Text(
+                text = "Soumen Das",
+                color = Color(0xFFD8D2FF),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
+
 // HOME SCREEN
 
 @Composable
 private fun HomeScreen(
-    playlists: List<Playlist>,
-    onAdd: () -> Unit,
-    onOpenContacts: () -> Unit
+    onOpenContacts: () -> Unit,
+    onOpenLibrary: () -> Unit
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(20.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-
         item {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Text(
                     "Your Call. Your Music.",
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.Bold
+                    fontSize = 27.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground
                 )
-
                 Text(
-                    "Make every incoming call special.",
+                    "A personal soundtrack for every contact.",
+                    fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
 
         item {
-            RotationCard()
-        }
-
-        item {
-            Row(
+            Card(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    "Your Playlists",
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold
+                shape = RoundedCornerShape(26.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer
                 )
-
-                TextButton(onClick = onOpenContacts) {
-                    Text("View all →")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(22.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "THE RINGORA EXPERIENCE",
+                            fontSize = 10.sp,
+                            letterSpacing = 1.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f)
+                        )
+                        Text("♫", fontSize = 30.sp, color = MaterialTheme.colorScheme.primary)
+                    }
+                    Text(
+                        "Every call has\na soundtrack.",
+                        fontSize = 29.sp,
+                        lineHeight = 34.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    Text(
+                        "Give the people in your life a sound that feels like them.",
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f)
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f)
+                        ) {
+                            Text(
+                                "PERSONAL",
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                fontSize = 9.sp,
+                                letterSpacing = 1.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f)
+                        ) {
+                            Text(
+                                "MUSIC-POWERED",
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                fontSize = 9.sp,
+                                letterSpacing = 0.7.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        items(playlists.take(3)) { playlist ->
-            PlaylistCard(playlist)
-        }
-
         item {
-            OutlinedButton(
-                onClick = onAdd,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp)
-            ) {
-                Text("+  Create New Playlist")
+            Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Incoming Call Demo", fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            "See how a personalized call can look",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.secondaryContainer
+                    ) {
+                        Text(
+                            "PREVIEW",
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                }
+
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(23.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surface
+                    ),
+                    border = BorderStroke(
+                        1.dp,
+                        MaterialTheme.colorScheme.outline.copy(alpha = 0.18f)
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "INCOMING CALL",
+                                fontSize = 9.sp,
+                                letterSpacing = 1.3.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                "DEMO",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(13.dp)
+                        ) {
+                            Surface(
+                                modifier = Modifier.size(54.dp),
+                                shape = RoundedCornerShape(27.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        "M",
+                                        fontSize = 24.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Text("Mom", fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    "Mobile · Sample contact",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Text("♫", fontSize = 27.sp, color = MaterialTheme.colorScheme.primary)
+                        }
+
+                        Divider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.18f))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(11.dp)
+                        ) {
+                            Surface(
+                                modifier = Modifier.size(38.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        "♫",
+                                        fontSize = 20.sp,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                }
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Text("Perfect", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                Text(
+                                    "Ed Sheeran · Sample track",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Text(
+                                "Sequential",
+                                fontSize = 9.sp,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(30.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val waveHeights = listOf(9, 17, 24, 13, 20, 28, 15, 23, 11, 26, 18, 9, 21, 28, 14, 19, 10, 24, 16, 8)
+                            waveHeights.forEach { barHeight ->
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(barHeight.dp)
+                                        .background(
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.75f),
+                                            RoundedCornerShape(50)
+                                        )
+                                )
+                            }
+                        }
+
+                        Text(
+                            "Illustrative preview only · No real call or audio is triggered",
+                            fontSize = 9.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             }
         }
 
         item {
-            Text(
-                "Every Call. A New Tune. ♫",
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 12.dp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 12.sp
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("How Ringora Works", fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                val steps = listOf(
+                    Triple("01", "Choose a contact", "Select someone from your phone contacts."),
+                    Triple("02", "Pick your music", "Choose songs from your personal library."),
+                    Triple("03", "Enjoy the moment", "Give incoming calls a personal sound.")
+                )
+                steps.forEach { step ->
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(17.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surface
+                        ),
+                        border = BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.outline.copy(alpha = 0.14f)
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(15.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(13.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer
+                            ) {
+                                Text(
+                                    step.first,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(step.second, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    step.third,
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
+                Text("Quick Actions", fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Button(
+                        onClick = onOpenContacts,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(15.dp),
+                        contentPadding = PaddingValues(vertical = 13.dp)
+                    ) {
+                        Text("♙  Contacts", fontSize = 12.sp)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenLibrary,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(15.dp),
+                        contentPadding = PaddingValues(vertical = 13.dp)
+                    ) {
+                        Text("♫  Music Library", fontSize = 12.sp)
+                    }
+                }
+            }
         }
     }
 }
 
-// ROTATION CARD
-
+// HOME OVERVIEW CARD — all figures come from saved user data.
 @Composable
-private fun RotationCard() {
-
+private fun RotationCard(
+    playlistCount: Int,
+    assignedCount: Int,
+    songCount: Int
+) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.primaryContainer
         )
     ) {
         Column(
-            modifier = Modifier.padding(20.dp)
+            modifier = Modifier.fillMaxWidth().padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("♫", fontSize = 28.sp)
-
-                Surface(
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(20.dp)
-                ) {
-                    Text(
-                        "READY TO CONFIGURE",
-                        modifier = Modifier.padding(8.dp),
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
+                Text("RINGORA OVERVIEW", fontSize = 10.sp, letterSpacing = 1.5.sp,
+                    fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                Text("♫", fontSize = 30.sp, color = MaterialTheme.colorScheme.primary)
             }
-
-            Spacer(Modifier.height(14.dp))
-
             Text(
-                "Smart Ringtone Rotation",
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold
-            )
-
-            Text(
-                "Your music, automatically organized.",
-                fontSize = 13.sp,
+                "Every contact,\na different tune.",
+                fontSize = 25.sp,
+                lineHeight = 30.sp,
+                fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onPrimaryContainer
             )
-
-            Spacer(Modifier.height(20.dp))
-
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf("F1", "F2", "F3", "F4").forEachIndexed { index, song ->
-
-                    Surface(
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (index == 0)
-                            MaterialTheme.colorScheme.primary
-                        else
-                            MaterialTheme.colorScheme.surface.copy(alpha = 0.65f)
-                    ) {
-                        Text(
-                            song,
-                            modifier = Modifier.padding(vertical = 12.dp),
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                            color = if (index == 0) Color.White
-                            else MaterialTheme.colorScheme.onSurface,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(12.dp))
-
             Text(
-                "Next: F1 Song  •  Sequential mode",
+                "Manage your playlists and make incoming calls more personal.",
                 fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onPrimaryContainer
+                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f)
             )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                OverviewStat("PLAYLISTS", playlistCount.toString(), Modifier.weight(1f))
+                OverviewStat("ASSIGNED", assignedCount.toString(), Modifier.weight(1f))
+                OverviewStat("SONGS", songCount.toString(), Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun OverviewStat(label: String, value: String, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.58f)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 11.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(value, fontSize = 21.sp, fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface)
+            Text(label, fontSize = 8.sp, letterSpacing = 0.8.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -983,38 +1330,42 @@ private fun ContactsScreen(
     phoneContacts: List<PhoneContact>,
     hasContactsPermission: Boolean,
     onRequestContacts: () -> Unit,
-    onAdd: () -> Unit,
-    onPlaylistClick: (Playlist) -> Unit,
     onContactClick: (PhoneContact) -> Unit
 ) {
+    var contactSearchQuery by remember { mutableStateOf("") }
+    val filteredContacts = remember(phoneContacts, contactSearchQuery) {
+        val query = contactSearchQuery.trim()
+        val normalizedQuery = query.filter { it.isDigit() }
+        if (query.isBlank()) {
+            phoneContacts
+        } else {
+            phoneContacts.filter { contact ->
+                contact.name.contains(query, ignoreCase = true) ||
+                        (normalizedQuery.isNotEmpty() &&
+                                contact.phoneNumber.filter { it.isDigit() }.contains(normalizedQuery))
+            }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(20.dp)
     ) {
+        Text("Contacts", fontSize = 25.sp, fontWeight = FontWeight.Bold)
         Text(
-            "Contact Playlists",
-            fontSize = 25.sp,
-            fontWeight = FontWeight.Bold
-        )
-        Text(
-            "Choose a phone contact and assign its own music playlist.",
+            "Choose a phone contact to create or manage its ringtone playlist.",
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-
         Spacer(Modifier.height(16.dp))
 
         if (!hasContactsPermission) {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp)
-            ) {
+            Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
                 Column(Modifier.padding(16.dp)) {
                     Text("Connect your phone contacts", fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Ringora needs contact access to show names and phone numbers. " +
-                                "You can still use manually created playlists without it.",
+                        "Ringora needs contact access to show names and phone numbers.",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1040,90 +1391,157 @@ private fun ContactsScreen(
                     fontSize = 13.sp
                 )
             } else {
-                LazyColumn(
-                    modifier = Modifier.heightIn(max = 300.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(phoneContacts, key = { it.id }) { contact ->
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onContactClick(contact) },
-                            shape = RoundedCornerShape(14.dp)
-                        ) {
-                            Row(
+                OutlinedTextField(
+                    value = contactSearchQuery,
+                    onValueChange = { contactSearchQuery = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    placeholder = { Text("Search by name or mobile number") },
+                    leadingIcon = { Text("⌕", fontSize = 22.sp) },
+                    trailingIcon = {
+                        if (contactSearchQuery.isNotEmpty()) {
+                            TextButton(onClick = { contactSearchQuery = "" }) {
+                                Text("Clear")
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp)
+                )
+                Spacer(Modifier.height(12.dp))
+                if (filteredContacts.isEmpty()) {
+                    Text(
+                        "No contacts found for ‘$contactSearchQuery’.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 13.sp
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(filteredContacts, key = { it.id }) { contact ->
+                            Card(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                    .clickable { onContactClick(contact) },
+                                shape = RoundedCornerShape(14.dp)
                             ) {
-                                Text("♙", fontSize = 24.sp)
-                                Spacer(Modifier.width(12.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(contact.name, fontWeight = FontWeight.SemiBold)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("♙", fontSize = 24.sp)
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(contact.name, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            contact.phoneNumber,
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    val assigned = playlists.any { it.contactId == contact.id }
                                     Text(
-                                        contact.phoneNumber,
-                                        fontSize = 12.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        if (assigned) "Assigned ✓" else "Assign ›",
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontSize = 12.sp
                                     )
                                 }
-                                val assigned = playlists.any { it.contactId == contact.id }
-                                Text(
-                                    if (assigned) "Assigned ✓" else "Assign ›",
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontSize = 12.sp
-                                )
                             }
                         }
                     }
                 }
             }
         }
+    }
+}
 
-        Spacer(Modifier.height(18.dp))
+// SAVED PLAYLISTS SCREEN
+
+@Composable
+private fun SavedPlaylistsScreen(
+    playlists: List<Playlist>,
+    onAdd: () -> Unit,
+    onPlaylistClick: (Playlist) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(20.dp)
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Saved Playlists", fontWeight = FontWeight.Bold)
-            TextButton(onClick = onAdd) { Text("+ Add Playlist") }
+            Column(Modifier.weight(1f)) {
+                Text("Saved Playlists", fontSize = 25.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    "Manage playlists created for your contacts.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            TextButton(onClick = onAdd) { Text("+ Create") }
         }
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            // Index is included so duplicate playlist names/contact-null playlists
-            // still receive unique LazyColumn keys.
-            itemsIndexed(
-                items = playlists,
-                key = { index, playlist ->
-                    "playlist_${playlist.contactId ?: "unassigned"}_${playlist.name}_$index"
-                }
-            ) { _, playlist ->
-                Card(
+        Spacer(Modifier.height(16.dp))
+
+        if (playlists.isEmpty()) {
+            Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onPlaylistClick(playlist) },
-                    shape = RoundedCornerShape(15.dp)
+                        .padding(22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Row(
+                    Text("♫", fontSize = 36.sp, color = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.height(8.dp))
+                    Text("No saved playlists yet", fontWeight = FontWeight.Bold)
+                    Text(
+                        "Assign a playlist to a contact from the Contacts tab, or create one here.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 13.sp
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Button(onClick = onAdd) { Text("Create Playlist") }
+                }
+            }
+        } else {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                itemsIndexed(
+                    items = playlists,
+                    key = { index, playlist ->
+                        "playlist_${playlist.contactId ?: "unassigned"}_${playlist.name}_$index"
+                    }
+                ) { _, playlist ->
+                    Card(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .clickable { onPlaylistClick(playlist) },
+                        shape = RoundedCornerShape(15.dp)
                     ) {
-                        Text("♫", fontSize = 24.sp)
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(playlist.name, fontWeight = FontWeight.Bold)
-                            Text(
-                                buildString {
-                                    append("${playlist.trackUris.size} assigned songs")
-                                    playlist.phoneNumber?.let { append(" • $it") }
-                                },
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("♫", fontSize = 24.sp)
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(playlist.name, fontWeight = FontWeight.Bold)
+                                Text(
+                                    buildString {
+                                        append("${playlist.trackUris.size} assigned songs")
+                                        playlist.phoneNumber?.let { append(" • $it") }
+                                    },
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Text("›", fontSize = 24.sp, color = MaterialTheme.colorScheme.primary)
                         }
-                        Text("›", fontSize = 24.sp, color = MaterialTheme.colorScheme.primary)
                     }
                 }
             }
@@ -1555,6 +1973,7 @@ private fun loadSavedTracks(
 
 // SETTINGS SCREEN
 
+
 @Composable
 private fun SettingsScreen(
     darkMode: Boolean,
@@ -1562,100 +1981,137 @@ private fun SettingsScreen(
     screeningRoleHeld: Boolean,
     onEnableCallScreening: () -> Unit
 ) {
-
-    Column(
+    LazyColumn(
         modifier = Modifier
-            .fillMaxSize()
-            .padding(20.dp)
+            .fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = 20.dp,
+            end = 20.dp,
+            top = 20.dp,
+            bottom = 30.dp
+        ),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-
-        Text(
-            "Settings",
-            fontSize = 25.sp,
-            fontWeight = FontWeight.Bold
-        )
-
-        Text(
-            "Personalize your Ringora experience.",
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-
-        Spacer(Modifier.height(25.dp))
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp)
-        ) {
-
-            Column(
-                modifier = Modifier.padding(18.dp)
-            ) {
-
+        item {
+            Column {
                 Text(
-                    "Appearance",
-                    fontSize = 18.sp,
+                    "Settings",
+                    fontSize = 25.sp,
                     fontWeight = FontWeight.Bold
                 )
+                Text(
+                    "Personalize your Ringora experience.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
 
-                Spacer(Modifier.height(12.dp))
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp)
+            ) {
+                Column(Modifier.padding(18.dp)) {
+                    Text(
+                        "Appearance",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically
+                    Spacer(Modifier.height(12.dp))
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Dark Mode")
+                            Text(
+                                "Switch between light and dark themes.",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        Switch(
+                            checked = darkMode,
+                            onCheckedChange = onThemeChange
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp)
+            ) {
+                Column(
+                    Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Column(
-                        modifier = Modifier.weight(1f)
+                    Text(
+                        "Incoming Call Rotation",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+
+                    Text(
+                        if (screeningRoleHeld)
+                            "Call screening role is enabled."
+                        else
+                            "Enable Ringora as the call-screening app (not the default Phone app).",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Button(
+                        onClick = onEnableCallScreening,
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !screeningRoleHeld
                     ) {
-                        Text("Dark Mode")
                         Text(
-                            "Switch between light and dark themes.",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            if (screeningRoleHeld)
+                                "Call screening enabled"
+                            else
+                                "Enable call screening"
                         )
                     }
 
-                    Switch(
-                        checked = darkMode,
-                        onCheckedChange = onThemeChange
+                    Text(
+                        "Experimental: Android/ColorOS may not apply a contact ringtone update before the current call starts ringing.",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
         }
 
-        Spacer(Modifier.height(14.dp))
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp)
-        ) {
-            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Incoming Call Rotation", fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                Text(
-                    if (screeningRoleHeld) "Call screening role is enabled."
-                    else "Enable Ringora as the call-screening app (not the default Phone app).",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Button(
-                    onClick = onEnableCallScreening,
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !screeningRoleHeld
-                ) {
-                    Text(if (screeningRoleHeld) "Call screening enabled" else "Enable call screening")
-                }
-                Text(
-                    "Experimental: Android/ColorOS may not apply a contact ringtone update before the current call starts ringing.",
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+        item {
+            SettingsItem(
+                "♫",
+                "Ringtone Preferences",
+                "Rotation preferences"
+            )
         }
 
-        Spacer(Modifier.height(14.dp))
-        SettingsItem("♫", "Ringtone Preferences", "Rotation preferences")
+        item {
+            SettingsItem(
+                "♙",
+                "Contact Management",
+                "Manage assigned contacts"
+            )
+        }
 
-        SettingsItem("♙", "Contact Management", "Manage assigned contacts")
+        item {
+            SettingsItem(
+                "ⓘ",
+                "About Ringora",
+                "Version 1.0.0"
+            )
+        }
 
-        SettingsItem("ⓘ", "About Ringora", "Version 1.0.0")
+        item {
+            AboutDeveloperSection()
+        }
     }
 }
 
@@ -1696,6 +2152,176 @@ private fun SettingsItem(
     }
 }
 
+@Composable
+private fun AboutDeveloperSection() {
+
+    val uriHandler = LocalUriHandler.current
+
+    // Replace these with your actual details
+    val developerName = "Soumen Das"
+    val developerRole = "Android App Developer"
+
+    val portfolioUrl = "https://portfolio-soumen-dev.netlify.app/"
+    val githubUrl = "https://github.com/soumen-github-account"
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+
+            Text(
+                "About the Developer",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold
+            )
+
+            // Developer Profile
+            Row(
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+
+                // Replace this Box with your profile image later
+                // Developer Profile Image
+                Image(
+                    painter = painterResource(id = R.drawable.developer_photo),
+                    contentDescription = "Developer Profile Photo",
+                    modifier = Modifier
+                        .size(76.dp)
+                        .clip(CircleShape),
+                    contentScale = ContentScale.Crop
+                )
+
+                Spacer(Modifier.width(14.dp))
+
+                Column {
+                    Text(
+                        developerName,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+
+                    Text(
+                        developerRole,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Text(
+                        "Creator of Ringora",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+
+            HorizontalDivider()
+
+            Text(
+                "Connect with Developer",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+
+            // Portfolio
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable {
+                        uriHandler.openUri(portfolioUrl)
+                    }
+                    .padding(vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("🌐", fontSize = 19.sp)
+                Spacer(Modifier.width(12.dp))
+
+                Column {
+                    Text("Portfolio Website", fontWeight = FontWeight.Medium)
+                    Text(
+                        "Visit my personal portfolio",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Spacer(Modifier.weight(1f))
+                Text("↗", color = MaterialTheme.colorScheme.primary)
+            }
+
+            // GitHub
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable {
+                        uriHandler.openUri(githubUrl)
+                    }
+                    .padding(vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("⌘", fontSize = 22.sp)
+                Spacer(Modifier.width(12.dp))
+
+                Column {
+                    Text("GitHub", fontWeight = FontWeight.Medium)
+                    Text(
+                        "Explore my projects",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Spacer(Modifier.weight(1f))
+                Text("↗", color = MaterialTheme.colorScheme.primary)
+            }
+
+            HorizontalDivider()
+
+            // App Copyright
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Text(
+                    "Ringora",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+
+                Text(
+                    "Your Ringtone. Your Rotation.",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Text(
+                    "Version 1.0.0",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Text(
+                    "© 2026 Ringora. All rights reserved.",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Text(
+                    "Made with care ♥",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+    }
+}
 
 private fun loadPhoneContacts(context: Context): List<PhoneContact> {
     if (context.checkSelfPermission(Manifest.permission.READ_CONTACTS) !=

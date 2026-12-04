@@ -37,7 +37,7 @@ private val LightColors = lightColorScheme(
     secondary = Color(0xFF087E78),
     onSecondary = Color.White,
 
-    background = Color(0xFFF7F8FC),
+    background = Color(0xFFF1F1F1),
     onBackground = Color(0xFF171827),
 
     surface = Color(0xFFFFFFFF),
