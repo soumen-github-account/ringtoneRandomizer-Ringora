@@ -32,6 +32,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import android.provider.ContactsContract
 import android.provider.MediaStore
+import android.os.Bundle
 import android.os.Environment
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -2341,6 +2342,9 @@ private fun CallerAnnouncementSettingsCard() {
     var selectedPhraseIndex by remember {
         mutableIntStateOf(prefs.getInt("announcementPhraseIndex", 0).coerceIn(0, announcementOptions.lastIndex))
     }
+    var announcementVolume by remember {
+        mutableStateOf(prefs.getFloat("announcementVolume", 0.40f).coerceIn(0.0f, 1.0f))
+    }
     var femaleVoiceId by remember { mutableStateOf(prefs.getString("femaleVoiceId", null)) }
     var maleVoiceId by remember { mutableStateOf(prefs.getString("maleVoiceId", null)) }
     var voiceIds by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -2355,19 +2359,22 @@ private fun CallerAnnouncementSettingsCard() {
         newVoice: String = selectedVoice,
         newPhraseIndex: Int = selectedPhraseIndex,
         newFemaleId: String? = femaleVoiceId,
-        newMaleId: String? = maleVoiceId
+        newMaleId: String? = maleVoiceId,
+        newAnnouncementVolume: Float = announcementVolume
     ) {
         enabled = newEnabled
         selectedVoice = newVoice
         selectedPhraseIndex = newPhraseIndex.coerceIn(0, announcementOptions.lastIndex)
         femaleVoiceId = newFemaleId
         maleVoiceId = newMaleId
+        announcementVolume = newAnnouncementVolume.coerceIn(0.0f, 1.0f)
         prefs.edit()
             .putBoolean("enabled", newEnabled)
             .putString("voiceGender", newVoice)
             .putInt("announcementPhraseIndex", selectedPhraseIndex)
             .putString("femaleVoiceId", newFemaleId)
             .putString("maleVoiceId", newMaleId)
+            .putFloat("announcementVolume", announcementVolume)
             .putString("languageTag", "en-IN")
             .putFloat("speechRate", 0.72f)
             .putFloat("pitch", 1.02f)
@@ -2460,7 +2467,10 @@ private fun CallerAnnouncementSettingsCard() {
                 }
             })
             val previewText = announcementOptions[selectedPhraseIndex].replace("{name}", "Rahul")
-            val speakResult = engine.speak(previewText, TextToSpeech.QUEUE_FLUSH, null, "ringora-preview")
+            val previewParams = Bundle().apply {
+                putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, announcementVolume)
+            }
+            val speakResult = engine.speak(previewText, TextToSpeech.QUEUE_FLUSH, previewParams, "ringora-preview")
             if (speakResult == TextToSpeech.ERROR) {
                 previewStatus = "Voice preview could not be started."
                 engine.shutdown()
@@ -2505,6 +2515,22 @@ private fun CallerAnnouncementSettingsCard() {
                     }
                 }
             }
+            HorizontalDivider()
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Announcement volume", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Text("${(announcementVolume * 100).toInt()}%", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+            }
+            Slider(
+                value = announcementVolume,
+                onValueChange = { saveSettings(newAnnouncementVolume = it) },
+                valueRange = 0.0f..1.0f,
+                steps = 19
+            )
+            Text(
+                "Controls announcement voice only. Your ringtone volume stays unchanged.",
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             HorizontalDivider()
             Text("Announcement language", fontWeight = FontWeight.SemiBold)
             Text("English (India) · Calm pace · One announcement per call", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)

@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
@@ -78,6 +79,7 @@ class RingoraCallScreeningService : CallScreeningService() {
         val languageTag = "en-IN"
         val speechRate = prefs.getFloat("speechRate", 0.72f).coerceIn(0.5f, 1.0f)
         val pitch = prefs.getFloat("pitch", 1.02f).coerceIn(0.7f, 1.3f)
+        val announcementVolume = prefs.getFloat("announcementVolume", 0.40f).coerceIn(0.0f, 1.0f)
 
         try {
             activeAnnouncementTts?.stop()
@@ -132,10 +134,13 @@ class RingoraCallScreeningService : CallScreeningService() {
                     })
                     activeAnnouncementTts = tts
                     // Single utterance: phrase and caller name are spoken together exactly once.
+                    val speechParams = Bundle().apply {
+                        putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, announcementVolume)
+                    }
                     val result = tts.speak(
                         spokenText,
                         TextToSpeech.QUEUE_FLUSH,
-                        null,
+                        speechParams,
                         "ringora-caller-announcement-once"
                     )
                     if (result == TextToSpeech.ERROR) {
