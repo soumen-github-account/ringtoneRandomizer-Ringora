@@ -1,4 +1,3 @@
-
 package com.tune.ringora.ui
 
 import androidx.compose.foundation.background
@@ -34,6 +33,9 @@ import android.provider.OpenableColumns
 import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.os.Environment
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import java.util.Locale
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
@@ -2242,6 +2244,10 @@ private fun SettingsScreen(
         }
 
         item {
+            CallerAnnouncementSettingsCard()
+        }
+
+        item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(18.dp)
@@ -2313,6 +2319,242 @@ private fun SettingsScreen(
 
         item {
             AboutDeveloperSection()
+        }
+    }
+}
+
+@Composable
+private fun CallerAnnouncementSettingsCard() {
+    val context = LocalContext.current
+    val prefs = remember {
+        context.getSharedPreferences("ringora_caller_announcement", Context.MODE_PRIVATE)
+    }
+    val announcementOptions = listOf(
+        "Attention! You have an incoming call from {name}.",
+        "An incoming call is waiting for you. {name} is calling.",
+        "Your phone is ringing. You have a call from {name}.",
+        "Incoming call detected. The caller is {name}.",
+        "You are receiving a call from {name}. Please respond."
+    )
+    var enabled by remember { mutableStateOf(prefs.getBoolean("enabled", false)) }
+    var selectedVoice by remember { mutableStateOf(prefs.getString("voiceGender", "FEMALE") ?: "FEMALE") }
+    var selectedPhraseIndex by remember {
+        mutableIntStateOf(prefs.getInt("announcementPhraseIndex", 0).coerceIn(0, announcementOptions.lastIndex))
+    }
+    var femaleVoiceId by remember { mutableStateOf(prefs.getString("femaleVoiceId", null)) }
+    var maleVoiceId by remember { mutableStateOf(prefs.getString("maleVoiceId", null)) }
+    var voiceIds by remember { mutableStateOf<List<String>>(emptyList()) }
+    var voicesLoading by remember { mutableStateOf(true) }
+    var previewStatus by remember { mutableStateOf<String?>(null) }
+    var previewEngine by remember { mutableStateOf<TextToSpeech?>(null) }
+    var femaleMenuExpanded by remember { mutableStateOf(false) }
+    var maleMenuExpanded by remember { mutableStateOf(false) }
+
+    fun saveSettings(
+        newEnabled: Boolean = enabled,
+        newVoice: String = selectedVoice,
+        newPhraseIndex: Int = selectedPhraseIndex,
+        newFemaleId: String? = femaleVoiceId,
+        newMaleId: String? = maleVoiceId
+    ) {
+        enabled = newEnabled
+        selectedVoice = newVoice
+        selectedPhraseIndex = newPhraseIndex.coerceIn(0, announcementOptions.lastIndex)
+        femaleVoiceId = newFemaleId
+        maleVoiceId = newMaleId
+        prefs.edit()
+            .putBoolean("enabled", newEnabled)
+            .putString("voiceGender", newVoice)
+            .putInt("announcementPhraseIndex", selectedPhraseIndex)
+            .putString("femaleVoiceId", newFemaleId)
+            .putString("maleVoiceId", newMaleId)
+            .putString("languageTag", "en-IN")
+            .putFloat("speechRate", 0.72f)
+            .putFloat("pitch", 1.02f)
+            .apply()
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            previewEngine?.stop()
+            previewEngine?.shutdown()
+            previewEngine = null
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        var discoveryEngine: TextToSpeech? = null
+        discoveryEngine = TextToSpeech(context) { status ->
+            val engine = discoveryEngine ?: return@TextToSpeech
+            if (status == TextToSpeech.SUCCESS) {
+                val result = engine.setLanguage(Locale.forLanguageTag("en-IN"))
+                val available = engine.voices.orEmpty()
+                    .filter {
+                        it.locale.language.equals("en", ignoreCase = true) &&
+                                it.locale.country.equals("IN", ignoreCase = true)
+                    }
+                    .map { it.name }
+                    .distinct()
+                    .sorted()
+                voiceIds = available
+                if (result == TextToSpeech.LANG_MISSING_DATA ||
+                    result == TextToSpeech.LANG_NOT_SUPPORTED || available.isEmpty()
+                ) {
+                    previewStatus = "No English (India) TTS voices found. Check Google Speech Services voice data."
+                } else {
+                    if (femaleVoiceId?.let { it !in available } == true) femaleVoiceId = null
+                    if (maleVoiceId?.let { it !in available } == true) maleVoiceId = null
+                }
+            } else {
+                previewStatus = "Text-to-speech is unavailable on this device."
+            }
+            engine.shutdown()
+            voicesLoading = false
+        }
+    }
+
+    fun previewVoice(voiceId: String?, gender: String) {
+        if (voiceId.isNullOrBlank()) {
+            previewStatus = "Select the voice matching Voice I (Female) or Voice III (Male) first."
+            return
+        }
+        previewEngine?.stop()
+        previewEngine?.shutdown()
+        previewStatus = "Preparing voice preview…"
+        var created: TextToSpeech? = null
+        created = TextToSpeech(context) { status ->
+            val engine = created ?: return@TextToSpeech
+            if (status != TextToSpeech.SUCCESS) {
+                previewStatus = "Text-to-speech is unavailable."
+                engine.shutdown()
+                return@TextToSpeech
+            }
+            val languageResult = engine.setLanguage(Locale.forLanguageTag("en-IN"))
+            val exactVoice = engine.voices.orEmpty().firstOrNull {
+                it.name == voiceId && it.locale.language.equals("en", true) &&
+                        it.locale.country.equals("IN", true)
+            }
+            if (languageResult == TextToSpeech.LANG_MISSING_DATA ||
+                languageResult == TextToSpeech.LANG_NOT_SUPPORTED || exactVoice == null
+            ) {
+                previewStatus = "Selected English (India) voice is unavailable. Choose another voice."
+                engine.shutdown()
+                return@TextToSpeech
+            }
+            engine.voice = exactVoice
+            engine.setSpeechRate(0.72f)
+            engine.setPitch(if (gender == "MALE") 0.98f else 1.08f)
+            previewEngine = engine
+            engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) { previewStatus = "Playing preview…" }
+                override fun onDone(utteranceId: String?) {
+                    previewStatus = "Preview complete."
+                    engine.shutdown()
+                    if (previewEngine === engine) previewEngine = null
+                }
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) {
+                    previewStatus = "Voice preview could not be played."
+                    engine.shutdown()
+                    if (previewEngine === engine) previewEngine = null
+                }
+            })
+            val previewText = announcementOptions[selectedPhraseIndex].replace("{name}", "Rahul")
+            val speakResult = engine.speak(previewText, TextToSpeech.QUEUE_FLUSH, null, "ringora-preview")
+            if (speakResult == TextToSpeech.ERROR) {
+                previewStatus = "Voice preview could not be started."
+                engine.shutdown()
+                previewEngine = null
+            }
+        }
+    }
+
+    Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text("Caller Name Announcement", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text(
+                "The selected announcement is spoken once over the incoming ringtone. The ringtone continues after the voice finishes.",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Enable announcement", fontWeight = FontWeight.SemiBold)
+                    Text("Voice and ringtone play together", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(checked = enabled, onCheckedChange = { saveSettings(newEnabled = it) })
+            }
+            HorizontalDivider()
+            Text("Announcement phrase", fontWeight = FontWeight.SemiBold)
+            announcementOptions.forEachIndexed { index, phrase ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(
+                        selected = selectedPhraseIndex == index,
+                        onClick = { saveSettings(newPhraseIndex = index) }
+                    )
+                    Column(Modifier.weight(1f)) {
+                        Text("Option ${index + 1}", fontWeight = FontWeight.Medium)
+                        Text(
+                            phrase.replace("{name}", "Rahul"),
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            HorizontalDivider()
+            Text("Announcement language", fontWeight = FontWeight.SemiBold)
+            Text("English (India) · Calm pace · One announcement per call", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Choose your preferred voice", fontWeight = FontWeight.SemiBold)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                RadioButton(selected = selectedVoice == "FEMALE", onClick = { saveSettings(newVoice = "FEMALE") })
+                Text("Female voice · Voice I", modifier = Modifier.clickable { saveSettings(newVoice = "FEMALE") })
+            }
+            Box {
+                OutlinedButton(onClick = { femaleMenuExpanded = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text(femaleVoiceId ?: if (voicesLoading) "Loading English (India) voices…" else "Select female voice (Voice I)")
+                }
+                DropdownMenu(expanded = femaleMenuExpanded, onDismissRequest = { femaleMenuExpanded = false }) {
+                    voiceIds.forEach { id ->
+                        DropdownMenuItem(text = { Text(id) }, onClick = {
+                            saveSettings(newFemaleId = id)
+                            femaleMenuExpanded = false
+                        })
+                    }
+                }
+            }
+            OutlinedButton(onClick = { previewVoice(femaleVoiceId, "FEMALE") }, modifier = Modifier.fillMaxWidth(), enabled = femaleVoiceId != null) {
+                Text("Preview selected female voice and phrase")
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                RadioButton(selected = selectedVoice == "MALE", onClick = { saveSettings(newVoice = "MALE") })
+                Text("Male voice · Voice III", modifier = Modifier.clickable { saveSettings(newVoice = "MALE") })
+            }
+            Box {
+                OutlinedButton(onClick = { maleMenuExpanded = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text(maleVoiceId ?: if (voicesLoading) "Loading English (India) voices…" else "Select male voice (Voice III)")
+                }
+                DropdownMenu(expanded = maleMenuExpanded, onDismissRequest = { maleMenuExpanded = false }) {
+                    voiceIds.forEach { id ->
+                        DropdownMenuItem(text = { Text(id) }, onClick = {
+                            saveSettings(newMaleId = id)
+                            maleMenuExpanded = false
+                        })
+                    }
+                }
+            }
+            OutlinedButton(onClick = { previewVoice(maleVoiceId, "MALE") }, modifier = Modifier.fillMaxWidth(), enabled = maleVoiceId != null) {
+                Text("Preview selected male voice and phrase")
+            }
+            Text(
+                "Choose the ID matching Voice I for Female and Voice III for Male. Preview each voice to confirm. Android's internal voice IDs may not match Settings labels by order.",
+                fontSize = 10.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            previewStatus?.let { Text(it, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary) }
         }
     }
 }
@@ -2889,5 +3131,3 @@ private fun copyTrackAndSetContactRingtone(
         )
     }
 }
-
-
