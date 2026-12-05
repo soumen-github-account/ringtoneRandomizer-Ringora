@@ -1,3 +1,4 @@
+
 package com.tune.ringora.ui
 
 import androidx.compose.foundation.background
@@ -158,6 +159,16 @@ fun RingoraApp() {
             addAll(normalized)
             if (normalized.size != saved.size) savePlaylists(context, normalized)
         }
+    }
+
+    var globalPlaylist by remember { mutableStateOf(loadGlobalPlaylist(context)) }
+    var globalRotationEnabled by remember { mutableStateOf(loadGlobalRotationEnabled(context)) }
+    var showGlobalPlaylistDialog by remember { mutableStateOf(false) }
+
+    fun persistGlobalRotation(enabled: Boolean, playlist: Playlist) {
+        globalRotationEnabled = enabled
+        globalPlaylist = playlist
+        saveGlobalRotation(context, enabled, playlist)
     }
 
     var ringtoneStatus by remember { mutableStateOf<String?>(null) }
@@ -347,6 +358,9 @@ fun RingoraApp() {
 
                     Tab.PLAYLISTS -> SavedPlaylistsScreen(
                         playlists = playlists,
+                        globalPlaylist = globalPlaylist,
+                        globalRotationEnabled = globalRotationEnabled,
+                        onGlobalClick = { showGlobalPlaylistDialog = true },
                         onAdd = { showAddDialog = true },
                         onPlaylistClick = { selectedPlaylist = it }
                     )
@@ -393,6 +407,19 @@ fun RingoraApp() {
                                 )
                             }
                             savePlaylists(context, playlists)
+
+                            val remainingGlobalUris = globalPlaylist.trackUris.filterNot { it == track.uri }
+                            val safeGlobalIndex = if (remainingGlobalUris.isEmpty()) 0
+                            else globalPlaylist.nextIndex.coerceIn(0, remainingGlobalUris.lastIndex)
+                            globalPlaylist = globalPlaylist.copy(
+                                songs = remainingGlobalUris.size,
+                                trackUris = remainingGlobalUris,
+                                nextIndex = safeGlobalIndex,
+                                nextSong = tracks.firstOrNull {
+                                    it.uri == remainingGlobalUris.getOrNull(safeGlobalIndex)
+                                }?.title ?: "No song added"
+                            )
+                            saveGlobalRotation(context, globalRotationEnabled, globalPlaylist)
 
                             // Remove the cached MediaStore ringtone copy and its lookup entry.
                             ringtonePrefs.edit().remove(track.uri).apply()
@@ -478,6 +505,34 @@ fun RingoraApp() {
                     dismissOnBackPress = true,
                     dismissOnClickOutside = true
                 )
+            )
+        }
+
+        if (showGlobalPlaylistDialog) {
+            GlobalPlaylistDialog(
+                tracks = tracks,
+                initialPlaylist = globalPlaylist,
+                initiallyEnabled = globalRotationEnabled,
+                onDismiss = { showGlobalPlaylistDialog = false },
+                onSave = { enabled, updatedPlaylist ->
+                    if (!enabled) clearGlobalManagedContactRingtones(context)
+                    val validTracks = updatedPlaylist.trackUris.mapNotNull { uri ->
+                        tracks.firstOrNull { it.uri == uri }
+                    }
+                    val preparedTracks = validTracks.filter { registerTrackForRotation(context, it) != null }
+                    val preparedUris = preparedTracks.map { it.uri }
+                    val safeIndex = if (preparedUris.isEmpty()) 0
+                    else updatedPlaylist.nextIndex.coerceIn(0, preparedUris.lastIndex)
+                    val savedPlaylist = updatedPlaylist.copy(
+                        songs = preparedUris.size,
+                        trackUris = preparedUris,
+                        nextIndex = safeIndex,
+                        nextSong = preparedTracks.firstOrNull { it.uri == preparedUris.getOrNull(safeIndex) }
+                            ?.title ?: "No song added"
+                    )
+                    persistGlobalRotation(enabled && preparedUris.isNotEmpty(), savedPlaylist)
+                    showGlobalPlaylistDialog = false
+                }
             )
         }
 
@@ -1463,6 +1518,9 @@ private fun ContactsScreen(
 @Composable
 private fun SavedPlaylistsScreen(
     playlists: List<Playlist>,
+    globalPlaylist: Playlist,
+    globalRotationEnabled: Boolean,
+    onGlobalClick: () -> Unit,
     onAdd: () -> Unit,
     onPlaylistClick: (Playlist) -> Unit
 ) {
@@ -1486,6 +1544,40 @@ private fun SavedPlaylistsScreen(
             TextButton(onClick = onAdd) { Text("+ Create") }
         }
         Spacer(Modifier.height(16.dp))
+
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onGlobalClick() },
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(
+                1.dp,
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            ),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+            )
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("🌐", fontSize = 25.sp)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("ALL CONTACTS", fontWeight = FontWeight.Bold)
+                    Text(
+                        "${globalPlaylist.trackUris.size} songs • " +
+                                if (globalRotationEnabled) "Global rotation ON" else "Global rotation OFF",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Text("›", fontSize = 24.sp, color = MaterialTheme.colorScheme.primary)
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
 
         if (playlists.isEmpty()) {
             Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
@@ -1547,6 +1639,116 @@ private fun SavedPlaylistsScreen(
             }
         }
     }
+}
+
+@Composable
+private fun GlobalPlaylistDialog(
+    tracks: List<MusicTrack>,
+    initialPlaylist: Playlist,
+    initiallyEnabled: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (Boolean, Playlist) -> Unit
+) {
+    val selectedUris = remember(initialPlaylist.trackUris) {
+        mutableStateListOf<String>().apply { addAll(initialPlaylist.trackUris) }
+    }
+    var selectedMode by remember(initialPlaylist.rotationMode) {
+        mutableStateOf(initialPlaylist.rotationMode)
+    }
+    var enabled by remember(initiallyEnabled) { mutableStateOf(initiallyEnabled) }
+    var status by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("ALL Contacts — Global Rotation") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Text(
+                    "This playlist is used for contacts that do not have their own Ringora playlist.",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Enable ALL rotation", fontWeight = FontWeight.SemiBold)
+                        Text("Individual contact playlists always take priority.", fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked = enabled, onCheckedChange = { enabled = it })
+                }
+                Divider()
+                Text("Choose songs", fontWeight = FontWeight.SemiBold)
+                if (tracks.isEmpty()) {
+                    Text("Import songs from the Library first.", fontSize = 12.sp)
+                } else {
+                    LazyColumn(modifier = Modifier.heightIn(max = 210.dp)) {
+                        items(tracks, key = { it.uri }) { track ->
+                            val checked = track.uri in selectedUris
+                            Row(
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    if (checked) selectedUris.remove(track.uri)
+                                    else selectedUris.add(track.uri)
+                                }.padding(vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = { value ->
+                                        if (value && track.uri !in selectedUris) selectedUris.add(track.uri)
+                                        if (!value) selectedUris.remove(track.uri)
+                                    }
+                                )
+                                Column(Modifier.weight(1f)) {
+                                    Text(track.title, fontSize = 13.sp)
+                                    Text(track.artist, fontSize = 10.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+                Divider()
+                Text("Rotation Mode", fontWeight = FontWeight.SemiBold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(selected = selectedMode == "SEQUENTIAL",
+                        onClick = { selectedMode = "SEQUENTIAL" })
+                    Text("Sequential", modifier = Modifier.clickable { selectedMode = "SEQUENTIAL" })
+                    Spacer(Modifier.width(12.dp))
+                    RadioButton(selected = selectedMode == "SHUFFLE",
+                        onClick = { selectedMode = "SHUFFLE" })
+                    Text("Shuffle", modifier = Modifier.clickable { selectedMode = "SHUFFLE" })
+                }
+                Text("Next in queue: ${initialPlaylist.nextSong}", fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                status?.let { Text(it, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val validUris = selectedUris.filter { uri -> tracks.any { it.uri == uri } }
+                val safeIndex = if (validUris.isEmpty()) 0
+                else initialPlaylist.nextIndex.coerceIn(0, validUris.lastIndex)
+                val nextTitle = tracks.firstOrNull { it.uri == validUris.getOrNull(safeIndex) }
+                    ?.title ?: "No song added"
+                val updated = initialPlaylist.copy(
+                    name = "ALL Contacts",
+                    songs = validUris.size,
+                    trackUris = validUris,
+                    rotationMode = selectedMode,
+                    nextIndex = safeIndex,
+                    nextSong = nextTitle,
+                    contactId = null,
+                    phoneNumber = null
+                )
+                if (enabled && validUris.isEmpty()) {
+                    status = "Add at least one song before enabling global rotation."
+                } else {
+                    onSave(enabled, updated)
+                }
+            }) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
 }
 
 // LIBRARY SCREEN
@@ -2405,6 +2607,57 @@ private fun deduplicateContactPlaylists(items: List<Playlist>): List<Playlist> {
     return result
 }
 
+private fun clearGlobalManagedContactRingtones(context: Context) {
+    if (context.checkSelfPermission(Manifest.permission.WRITE_CONTACTS) !=
+        PackageManager.PERMISSION_GRANTED
+    ) return
+
+    val prefs = context.getSharedPreferences("ringora_global_rotation", Context.MODE_PRIVATE)
+    val managedIds = prefs.getStringSet("managedContactIds", emptySet())?.toSet().orEmpty()
+    managedIds.forEach { contactId ->
+        clearContactCustomRingtone(context, contactId)
+    }
+    prefs.edit().remove("managedContactIds").apply()
+}
+
+private fun loadGlobalRotationEnabled(context: Context): Boolean =
+    context.getSharedPreferences("ringora_global_rotation", Context.MODE_PRIVATE)
+        .getBoolean("enabled", false)
+
+private fun loadGlobalPlaylist(context: Context): Playlist {
+    val prefs = context.getSharedPreferences("ringora_global_rotation", Context.MODE_PRIVATE)
+    return try {
+        val raw = prefs.getString("playlist", null) ?: return Playlist(name = "ALL Contacts")
+        val item = org.json.JSONObject(raw)
+        val array = item.optJSONArray("trackUris") ?: org.json.JSONArray()
+        val uris = List(array.length()) { index -> array.getString(index) }
+        Playlist(
+            name = "ALL Contacts",
+            songs = uris.size,
+            trackUris = uris,
+            rotationMode = item.optString("rotationMode", "SEQUENTIAL"),
+            nextIndex = item.optInt("nextIndex", 0).coerceAtLeast(0),
+            nextSong = item.optString("nextSong", "No song added")
+        )
+    } catch (_: Exception) {
+        Playlist(name = "ALL Contacts")
+    }
+}
+
+private fun saveGlobalRotation(context: Context, enabled: Boolean, playlist: Playlist) {
+    val json = org.json.JSONObject().apply {
+        put("trackUris", org.json.JSONArray(playlist.trackUris))
+        put("rotationMode", playlist.rotationMode)
+        put("nextIndex", playlist.nextIndex)
+        put("nextSong", playlist.nextSong)
+    }
+    context.getSharedPreferences("ringora_global_rotation", Context.MODE_PRIVATE)
+        .edit()
+        .putBoolean("enabled", enabled)
+        .putString("playlist", json.toString())
+        .apply()
+}
+
 private fun savePlaylists(
     context: Context,
     playlists: List<Playlist>
@@ -2636,4 +2889,5 @@ private fun copyTrackAndSetContactRingtone(
         )
     }
 }
+
 

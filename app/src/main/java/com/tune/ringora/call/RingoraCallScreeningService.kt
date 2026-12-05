@@ -1,139 +1,182 @@
+
 package com.tune.ringora.call
 
 import android.net.Uri
 import android.telecom.Call
 import android.telecom.CallScreeningService
-import android.provider.ContactsContract
 import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
-import android.Manifest
+import android.provider.ContactsContract
 import android.telephony.PhoneNumberUtils
-import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 
-/**
- * Experimental Phase 7 integration.
- * Does not replace the user's default Phone app. It uses Android's user-selected
- * call-screening role to receive incoming-call details before the call is presented.
- * All audio files must be pre-registered by Ringora before a call arrives.
- */
 class RingoraCallScreeningService : CallScreeningService() {
 
     override fun onScreenCall(callDetails: Call.Details) {
         try {
-            if (callDetails.callDirection == Call.Details.DIRECTION_INCOMING) {
-                val number = callDetails.handle
-                    ?.takeIf { it.scheme == "tel" }
-                    ?.schemeSpecificPart
-
-                if (!number.isNullOrBlank() && hasRequiredPermissions()) {
-                    rotateContactRingtone(number)
-                }
+            // CallScreeningService is invoked for incoming calls.
+            val number = callDetails.handle?.schemeSpecificPart
+            if (!number.isNullOrBlank() &&
+                checkSelfPermission(android.Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED &&
+                checkSelfPermission(android.Manifest.permission.WRITE_CONTACTS) == PackageManager.PERMISSION_GRANTED
+            ) {
+                rotateIncomingCallRingtone(number)
             }
-        } catch (e: Exception) {
-            Log.e(TAG, "Rotation attempt failed; allowing the call with its current ringtone", e)
-        } finally {
-            // Never block, reject, or silence the call. The existing Phone app handles it.
-            try {
-                val response = CallResponse.Builder()
-                    .setDisallowCall(false)
-                    .setRejectCall(false)
-                    .setSilenceCall(false)
-                    .setSkipCallLog(false)
-                    .setSkipNotification(false)
-                    .build()
-                respondToCall(callDetails, response)
-            } catch (e: Exception) {
-                Log.e(TAG, "Could not send screening response", e)
-            }
+        } catch (_: Exception) {
+            // Never block or reject the incoming call because ringtone rotation failed.
         }
+
+        val response = CallResponse.Builder()
+            .setDisallowCall(false)
+            .setRejectCall(false)
+            .setSilenceCall(false)
+            .setSkipCallLog(false)
+            .setSkipNotification(false)
+            .build()
+        respondToCall(callDetails, response)
     }
 
-    private fun hasRequiredPermissions(): Boolean {
-        return checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED &&
-                checkSelfPermission(Manifest.permission.WRITE_CONTACTS) == PackageManager.PERMISSION_GRANTED
-    }
-
-    private fun rotateContactRingtone(incomingNumber: String) {
+    private fun rotateIncomingCallRingtone(incomingNumber: String) {
         val contactId = findContactId(incomingNumber) ?: return
-        val prefs = getSharedPreferences("ringora_playlists", Context.MODE_PRIVATE)
-        val raw = prefs.getString("playlists", "[]") ?: "[]"
-        val playlists = JSONArray(raw)
-        val ringtoneMap = getSharedPreferences("ringora_ringtone_map", Context.MODE_PRIVATE)
+        val playlistsPrefs = getSharedPreferences("ringora_playlists", Context.MODE_PRIVATE)
+        val playlistJson = playlistsPrefs.getString("playlists", "[]") ?: "[]"
+        val playlists = JSONArray(playlistJson)
 
+        var individualIndex = -1
         for (i in 0 until playlists.length()) {
             val item = playlists.optJSONObject(i) ?: continue
-            if (item.optString("contactId") != contactId) continue
-
-            val trackUris = item.optJSONArray("trackUris") ?: return
-            if (trackUris.length() == 0) return
-
-            val ready = ArrayList<Pair<String, String>>()
-            for (j in 0 until trackUris.length()) {
-                val sourceUri = trackUris.optString(j)
-                val ringtoneUri = ringtoneMap.getString(sourceUri, null)
-                if (!sourceUri.isNullOrBlank() && !ringtoneUri.isNullOrBlank()) {
-                    ready.add(sourceUri to ringtoneUri)
-                }
+            if (item.optString("contactId") == contactId) {
+                individualIndex = i
+                break
             }
-            if (ready.isEmpty()) return
+        }
 
-            val currentIndex = item.optInt("nextIndex", 0).coerceIn(0, ready.lastIndex)
-            val selected = ready[currentIndex]
-            val nextIndex = if (item.optString("rotationMode", "SEQUENTIAL") == "SHUFFLE" && ready.size > 1) {
-                (ready.indices.filter { it != currentIndex }).random()
-            } else {
-                (currentIndex + 1) % ready.size
-            }
+        // Option B priority: a contact-specific playlist always wins.
+        // If one exists but has no tracks, do not silently use the global playlist.
+        if (individualIndex >= 0) {
+            val individual = playlists.getJSONObject(individualIndex)
+            val tracks = individual.optJSONArray("trackUris") ?: JSONArray()
+            if (tracks.length() == 0) return
+            val mode = individual.optString("rotationMode", "SEQUENTIAL")
+            val currentIndex = individual.optInt("nextIndex", 0)
+            val selectedIndex = chooseIndex(tracks.length(), currentIndex, mode)
+            val sourceUri = tracks.optString(selectedIndex).takeIf { it.isNotBlank() } ?: return
+            val ringtoneUri = registeredRingtoneFor(sourceUri) ?: return
+            if (!setContactRingtone(contactId, ringtoneUri)) return
 
-            val contactUri = Uri.withAppendedPath(ContactsContract.Contacts.CONTENT_URI, contactId)
-            val contactValues = ContentValues().apply {
-                put(ContactsContract.Contacts.CUSTOM_RINGTONE, selected.second)
-            }
-            val updated = contentResolver.update(contactUri, contactValues, null, null)
-            if (updated > 0) {
-                item.put("nextIndex", nextIndex)
-                item.put("nextSong", titleForSourceUri(selected.first))
-                item.put("customRingtoneUri", selected.second)
-                item.put("customRingtoneTitle", titleForSourceUri(selected.first))
-                prefs.edit().putString("playlists", playlists.toString()).apply()
-                Log.i(TAG, "Prepared next ringtone for contact $contactId")
-            }
+            val nextIndex = nextIndex(tracks.length(), selectedIndex, mode)
+            individual.put("nextIndex", nextIndex)
+            individual.put("nextSong", titleForSourceUri(sourceUri))
+            individual.put("customRingtoneUri", ringtoneUri)
+            individual.put("customRingtoneTitle", titleForSourceUri(sourceUri))
+            playlistsPrefs.edit().putString("playlists", playlists.toString()).apply()
+            updateGlobalManagedContact(contactId, add = false)
             return
+        }
+
+        // No individual playlist: use ALL only when the global toggle is enabled.
+        val globalPrefs = getSharedPreferences("ringora_global_rotation", Context.MODE_PRIVATE)
+        if (!globalPrefs.getBoolean("enabled", false)) return
+        val global = try {
+            JSONObject(globalPrefs.getString("playlist", null) ?: return)
+        } catch (_: Exception) {
+            return
+        }
+        val tracks = global.optJSONArray("trackUris") ?: return
+        if (tracks.length() == 0) return
+
+        val mode = global.optString("rotationMode", "SEQUENTIAL")
+        val currentIndex = global.optInt("nextIndex", 0)
+        val selectedIndex = chooseIndex(tracks.length(), currentIndex, mode)
+        val sourceUri = tracks.optString(selectedIndex).takeIf { it.isNotBlank() } ?: return
+        val ringtoneUri = registeredRingtoneFor(sourceUri) ?: return
+        if (!setContactRingtone(contactId, ringtoneUri)) return
+
+        global.put("nextIndex", nextIndex(tracks.length(), selectedIndex, mode))
+        global.put("nextSong", titleForSourceUri(sourceUri))
+        globalPrefs.edit().putString("playlist", global.toString()).apply()
+        updateGlobalManagedContact(contactId, add = true)
+    }
+
+    private fun updateGlobalManagedContact(contactId: String, add: Boolean) {
+        val prefs = getSharedPreferences("ringora_global_rotation", Context.MODE_PRIVATE)
+        val ids = prefs.getStringSet("managedContactIds", emptySet())?.toMutableSet()
+            ?: mutableSetOf()
+        if (add) ids.add(contactId) else ids.remove(contactId)
+        prefs.edit().putStringSet("managedContactIds", ids).apply()
+    }
+
+    private fun chooseIndex(size: Int, currentIndex: Int, mode: String): Int {
+        if (size <= 1) return 0
+        return if (mode == "SHUFFLE") {
+            (0 until size).filter { it != currentIndex.coerceIn(0, size - 1) }.random()
+        } else {
+            currentIndex.coerceIn(0, size - 1)
         }
     }
 
-    private fun findContactId(number: String): String? {
+    private fun nextIndex(size: Int, selectedIndex: Int, mode: String): Int {
+        if (size <= 1) return 0
+        return if (mode == "SHUFFLE") {
+            selectedIndex
+        } else {
+            (selectedIndex + 1) % size
+        }
+    }
+
+    private fun registeredRingtoneFor(sourceUri: String): String? {
+        val prefs = getSharedPreferences("ringora_ringtone_map", Context.MODE_PRIVATE)
+        val uri = prefs.getString(sourceUri, null) ?: return null
+        return try {
+            contentResolver.openAssetFileDescriptor(Uri.parse(uri), "r")?.use { uri }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun setContactRingtone(contactId: String, ringtoneUri: String): Boolean {
+        return try {
+            val contactUri = Uri.withAppendedPath(ContactsContract.Contacts.CONTENT_URI, contactId)
+            val values = ContentValues().apply {
+                put(ContactsContract.Contacts.CUSTOM_RINGTONE, ringtoneUri)
+            }
+            contentResolver.update(contactUri, values, null, null) > 0
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun findContactId(phoneNumber: String): String? {
         val lookupUri = Uri.withAppendedPath(
             ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
-            Uri.encode(number)
+            Uri.encode(phoneNumber)
         )
-        val projection = arrayOf(ContactsContract.PhoneLookup.CONTACT_ID, ContactsContract.PhoneLookup.NUMBER)
-        contentResolver.query(lookupUri, projection, null, null, null)?.use { cursor ->
-            while (cursor.moveToNext()) {
-                val candidate = cursor.getString(0) ?: continue
-                val storedNumber = cursor.getString(1) ?: continue
-                if (PhoneNumberUtils.compare(this, number, storedNumber)) return candidate
+        val projection = arrayOf(ContactsContract.PhoneLookup._ID)
+        return try {
+            contentResolver.query(lookupUri, projection, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
             }
+        } catch (_: Exception) {
+            null
         }
-        return null
     }
 
     private fun titleForSourceUri(sourceUri: String): String {
-        // Titles are kept in the music library JSON; the source URI remains the stable key.
-        val tracksJson = getSharedPreferences("ringora_music", Context.MODE_PRIVATE)
-            .getString("tracks", "[]") ?: "[]"
-        val tracks = JSONArray(tracksJson)
-        for (i in 0 until tracks.length()) {
-            val track: JSONObject = tracks.optJSONObject(i) ?: continue
-            if (track.optString("uri") == sourceUri) return track.optString("title", "Unknown song")
+        return try {
+            val saved = getSharedPreferences("ringora_music", Context.MODE_PRIVATE)
+                .getString("tracks", "[]") ?: "[]"
+            val array = JSONArray(saved)
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i) ?: continue
+                if (item.optString("uri") == sourceUri) {
+                    return item.optString("title", "Ringora ringtone")
+                }
+            }
+            "Ringora ringtone"
+        } catch (_: Exception) {
+            "Ringora ringtone"
         }
-        return "Ringora song"
-    }
-
-    companion object {
-        private const val TAG = "RingoraCallRotation"
     }
 }
